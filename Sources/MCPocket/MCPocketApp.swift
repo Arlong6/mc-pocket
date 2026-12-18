@@ -13,16 +13,41 @@ struct MCPocketApp: App {
                 .onOpenURL { url in
                     handleDeepLink(url)
                 }
+                .alert("Pair with this Mac?",
+                       isPresented: $store.isConfirmingPairing,
+                       presenting: store.pendingPairingURL) { urlString in
+                    Button("Pair") {
+                        Task {
+                            do {
+                                try await store.pair(withURL: urlString)
+                            } catch {
+                                store.lastError = error.localizedDescription
+                            }
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { urlString in
+                    Text("A link asked MC Pocket to pair with \(Self.describeHost(urlString)). Only continue if this link came from Mission Control on your own Mac. Pairing replaces your current Mac.")
+                }
         }
     }
 
-    /// `mcpocket://pair?...`        → bounce to SettingsView, prefill pairing
+    private static func describeHost(_ urlString: String) -> String {
+        guard let server = PairedServer.parse(pairingURL: urlString) else { return "an unknown host" }
+        return "\(server.host):\(server.port)"
+    }
+
+    /// `mcpocket://pair?...`        → ask the user to confirm before pairing
     /// `mcpocket://project/<id>`    → switch Portfolio tab to that project's chat
+    ///
+    /// Any web page or app can open a `mcpocket://` URL, so a pairing link is
+    /// never applied silently: otherwise a malicious link could repoint the app
+    /// at an attacker's server and receive every prompt the user sends.
     private func handleDeepLink(_ url: URL) {
         guard url.scheme == "mcpocket" else { return }
         switch url.host {
         case "pair":
-            Task { try? await store.pair(withURL: url.absoluteString) }
+            store.pendingPairingURL = url.absoluteString
         case "project":
             let projectId = url.lastPathComponent
             store.deepLinkProjectId = projectId
@@ -44,6 +69,14 @@ final class AppStore: ObservableObject {
     @Published var isRefreshing: Bool = false
     @Published var deviceToken: String?
     @Published var deepLinkProjectId: String?
+    /// A `mcpocket://pair` URL received from outside the app, waiting for the
+    /// user to confirm it in an alert before anything is paired.
+    @Published var pendingPairingURL: String?
+
+    var isConfirmingPairing: Bool {
+        get { pendingPairingURL != nil }
+        set { if !newValue { pendingPairingURL = nil } }
+    }
 
     private var pollTask: Task<Void, Never>?
 
